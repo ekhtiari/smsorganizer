@@ -7,14 +7,16 @@ import com.ekhtiari.smsorganizer.SmsOrganizerApp
 import com.ekhtiari.smsorganizer.domain.Conversation
 import com.ekhtiari.smsorganizer.domain.MessageCategory
 import com.ekhtiari.smsorganizer.domain.SimInfo
+import com.ekhtiari.smsorganizer.ui.DeleteNotice
+import com.ekhtiari.smsorganizer.ui.DeleteViewModelLogic
 import com.ekhtiari.smsorganizer.util.SmsPermissions
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -42,6 +44,8 @@ data class InboxUiState(
     val defaultSmsBannerDismissed: Boolean = false,
     val sims: List<SimInfo> = emptyList(),
     val confirmDeleteThreadId: Long? = null,
+    val deleteNotice: DeleteNotice? = null,
+    val loading: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,7 +53,15 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as SmsOrganizerApp
 
     private val _ui = MutableStateFlow(InboxUiState())
-    val ui: StateFlow<InboxUiState> = _ui.asStateFlow()
+    private val _loading = MutableStateFlow(true)
+    private val deletion = DeleteViewModelLogic(app.smsRepository)
+    val ui: StateFlow<InboxUiState> = combine(_ui, _loading, deletion.state) { state, loading, delete ->
+        state.copy(
+            loading = loading,
+            confirmDeleteThreadId = delete.confirmThreadId,
+            deleteNotice = delete.notice,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxUiState(loading = true))
 
     private val selectedTab = MutableStateFlow(InboxTab.ALL)
     private val searchQuery = MutableStateFlow("")
@@ -63,6 +75,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
                     else -> app.smsRepository.observeConversations(tab.category)
                 }
             }
+            .onEach { _loading.value = false }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val archivedConversations: StateFlow<List<Conversation>> =
@@ -114,21 +127,19 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         _ui.value = _ui.value.copy(searchQuery = query)
     }
 
-    fun requestDeleteConversation(threadId: Long) {
-        _ui.value = _ui.value.copy(confirmDeleteThreadId = threadId)
-    }
+    fun requestDeleteConversation(threadId: Long) = deletion.requestDeleteThread(threadId)
 
-    fun cancelDeleteConversation() {
-        _ui.value = _ui.value.copy(confirmDeleteThreadId = null)
-    }
+    fun cancelDeleteConversation() = deletion.cancel()
 
     fun confirmDeleteConversation() {
-        val threadId = _ui.value.confirmDeleteThreadId ?: return
-        _ui.value = _ui.value.copy(confirmDeleteThreadId = null)
-        viewModelScope.launch {
-            app.smsRepository.deleteThreadNow(threadId)
-        }
+        viewModelScope.launch { deletion.confirmThread() }
     }
+
+    fun undoDelete() {
+        viewModelScope.launch { deletion.undo() }
+    }
+
+    fun dismissDeleteNotice(id: Long) = deletion.dismiss(id)
 
     fun archiveConversation(threadId: Long) {
         viewModelScope.launch {

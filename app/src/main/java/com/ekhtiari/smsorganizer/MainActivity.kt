@@ -3,20 +3,25 @@ package com.ekhtiari.smsorganizer
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -36,6 +41,8 @@ import com.ekhtiari.smsorganizer.ui.scheduled.ScheduledScreen
 import com.ekhtiari.smsorganizer.ui.settings.SettingsScreen
 import com.ekhtiari.smsorganizer.ui.theme.SmsOrganizerTheme
 import com.ekhtiari.smsorganizer.ui.theme.SoftMotion
+import com.ekhtiari.smsorganizer.ui.theme.rememberReducedMotion
+import com.ekhtiari.smsorganizer.ui.update.UpdatePrompt
 import com.ekhtiari.smsorganizer.util.SmsPermissions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -57,9 +64,14 @@ class MainActivity : ComponentActivity() {
     private val pendingOpenThread = mutableStateOf<OpenThreadTarget?>(null)
     private val pendingComposeAddress = mutableStateOf<String?>(null)
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocale.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         handleIntent(intent)
 
         setContent {
@@ -72,6 +84,8 @@ class MainActivity : ComponentActivity() {
             }
 
             SmsOrganizerTheme(darkTheme = darkTheme) {
+                UpdatePrompt()
+                val reduceMotion = rememberReducedMotion()
                 val navController = rememberNavController()
                 val inboxViewModel: InboxViewModel = viewModel()
                 val conversationViewModel: ConversationViewModel = viewModel()
@@ -156,12 +170,35 @@ class MainActivity : ComponentActivity() {
                 NavHost(
                     navController = navController,
                     startDestination = "inbox",
-                    enterTransition = { SoftMotion.enterForward() },
-                    exitTransition = { SoftMotion.exitForward() },
-                    popEnterTransition = { SoftMotion.enterPop() },
-                    popExitTransition = { SoftMotion.exitPop() },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface),
+                    enterTransition = { SoftMotion.sharedAxisZEnter(reduceMotion) },
+                    exitTransition = { SoftMotion.sharedAxisZExit(reduceMotion) },
+                    popEnterTransition = { SoftMotion.sharedAxisZPopEnter(reduceMotion) },
+                    popExitTransition = { SoftMotion.sharedAxisZPopExit(reduceMotion) },
                 ) {
-                    composable("inbox") {
+                    composable(
+                        route = "inbox",
+                        exitTransition = {
+                            when {
+                                targetState.destination.route.orEmpty().startsWith("settings") ->
+                                    SoftMotion.fadeThroughExit(reduceMotion)
+                                targetState.destination.route.orEmpty().startsWith("compose") ->
+                                    SoftMotion.sharedAxisYExit(forward = true, reduce = reduceMotion)
+                                else -> SoftMotion.sharedAxisZExit(reduceMotion)
+                            }
+                        },
+                        popEnterTransition = {
+                            when {
+                                initialState.destination.route.orEmpty().startsWith("settings") ->
+                                    SoftMotion.fadeThroughEnter(reduceMotion)
+                                initialState.destination.route.orEmpty().startsWith("compose") ->
+                                    SoftMotion.sharedAxisYEnter(forward = false, reduce = reduceMotion)
+                                else -> SoftMotion.sharedAxisZPopEnter(reduceMotion)
+                            }
+                        },
+                    ) {
                         InboxScreen(
                             viewModel = inboxViewModel,
                             onOpenThread = { threadId, address ->
@@ -177,9 +214,14 @@ class MainActivity : ComponentActivity() {
                             onRequestPermissions = ::requestPermissions,
                             onOpenAppInfo = ::openAppInfo,
                             onOpenDefaultApps = ::openDefaultApps,
+                            sharedScope = this,
                         )
                     }
-                    composable("archived") {
+                    composable(
+                        route = "archived",
+                        enterTransition = { SoftMotion.sharedAxisZEnter(reduceMotion) },
+                        popExitTransition = { SoftMotion.sharedAxisZPopExit(reduceMotion) },
+                    ) {
                         ArchivedScreen(
                             viewModel = inboxViewModel,
                             onOpenThread = { threadId, address ->
@@ -190,7 +232,11 @@ class MainActivity : ComponentActivity() {
                             onBack = { navController.popBackStack() },
                         )
                     }
-                    composable("scheduled") {
+                    composable(
+                        route = "scheduled",
+                        enterTransition = { SoftMotion.sharedAxisZEnter(reduceMotion) },
+                        popExitTransition = { SoftMotion.sharedAxisZPopExit(reduceMotion) },
+                    ) {
                         ScheduledScreen(
                             onBack = { navController.popBackStack() },
                         )
@@ -204,6 +250,8 @@ class MainActivity : ComponentActivity() {
                                 defaultValue = ""
                             },
                         ),
+                        enterTransition = { SoftMotion.sharedAxisZEnter(reduceMotion) },
+                        popExitTransition = { SoftMotion.sharedAxisZPopExit(reduceMotion) },
                     ) { entry ->
                         val threadId = entry.arguments?.getLong("threadId") ?: 0L
                         val address = entry.arguments?.getString("address").orEmpty()
@@ -212,6 +260,8 @@ class MainActivity : ComponentActivity() {
                             threadId = threadId,
                             address = Uri.decode(address),
                             onBack = { navController.popBackStack() },
+                            onRequestDefaultSms = ::requestDefaultSms,
+                            sharedScope = this,
                         )
                     }
                     composable(
@@ -222,6 +272,10 @@ class MainActivity : ComponentActivity() {
                                 defaultValue = ""
                             },
                         ),
+                        enterTransition = { SoftMotion.sharedAxisYEnter(forward = true, reduce = reduceMotion) },
+                        exitTransition = { SoftMotion.sharedAxisYExit(forward = true, reduce = reduceMotion) },
+                        popEnterTransition = { SoftMotion.sharedAxisYEnter(forward = false, reduce = reduceMotion) },
+                        popExitTransition = { SoftMotion.sharedAxisYExit(forward = false, reduce = reduceMotion) },
                     ) { entry ->
                         val address = Uri.decode(entry.arguments?.getString("address").orEmpty())
                         ComposeScreen(
@@ -233,7 +287,13 @@ class MainActivity : ComponentActivity() {
                             },
                         )
                     }
-                    composable("settings") {
+                    composable(
+                        route = "settings",
+                        enterTransition = { SoftMotion.fadeThroughEnter(reduceMotion) },
+                        exitTransition = { SoftMotion.fadeThroughExit(reduceMotion) },
+                        popEnterTransition = { SoftMotion.fadeThroughEnter(reduceMotion) },
+                        popExitTransition = { SoftMotion.fadeThroughExit(reduceMotion) },
+                    ) {
                         SettingsScreen(
                             onBack = { navController.popBackStack() },
                             onRequestDefaultSms = ::requestDefaultSms,

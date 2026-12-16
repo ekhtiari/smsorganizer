@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -29,7 +28,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ekhtiari.smsorganizer.R
 import com.ekhtiari.smsorganizer.domain.Conversation
-import com.ekhtiari.smsorganizer.ui.theme.SoftMotion
 
 @Composable
 fun ConversationRow(
@@ -65,11 +63,7 @@ fun ConversationRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                AnimatedVisibility(
-                    visible = conversation.unreadCount > 0,
-                    enter = fadeIn(SoftMotion.tweenSoft(SoftMotion.FastMs)),
-                    exit = fadeOut(SoftMotion.tweenSoft(SoftMotion.FastMs)),
-                ) {
+                if (conversation.unreadCount > 0) {
                     Row {
                         Text(
                             text = "${conversation.unreadCount}",
@@ -96,11 +90,7 @@ fun ConversationRow(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AssistChip(
-                    onClick = {},
-                    label = { Text(categoryChipLabel(conversation.category)) },
-                    enabled = false,
-                )
+                CategoryPill(conversation.category)
                 if (!simLabel.isNullOrBlank()) {
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(

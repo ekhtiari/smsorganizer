@@ -6,14 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.ekhtiari.smsorganizer.SmsOrganizerApp
 import com.ekhtiari.smsorganizer.domain.SimInfo
 import com.ekhtiari.smsorganizer.domain.SmsMessage
+import com.ekhtiari.smsorganizer.ui.DeleteNotice
+import com.ekhtiari.smsorganizer.ui.DeleteViewModelLogic
 import com.ekhtiari.smsorganizer.util.ContactHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,6 +31,8 @@ data class ConversationUiState(
     val error: String? = null,
     val blocked: Boolean = false,
     val confirmDeleteMessageId: Long? = null,
+    val deleteNotice: DeleteNotice? = null,
+    val loading: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -35,7 +40,13 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
     private val app = application as SmsOrganizerApp
 
     private val _ui = MutableStateFlow(ConversationUiState())
-    val ui: StateFlow<ConversationUiState> = _ui.asStateFlow()
+    private val deletion = DeleteViewModelLogic(app.smsRepository)
+    val ui: StateFlow<ConversationUiState> = combine(_ui, deletion.state) { state, delete ->
+        state.copy(
+            confirmDeleteMessageId = delete.confirmMessageId,
+            deleteNotice = delete.notice,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ConversationUiState())
 
     private val threadIdFlow = MutableStateFlow(0L)
 
@@ -43,6 +54,10 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
         threadIdFlow.flatMapLatest { id ->
             if (id == 0L) flowOf(emptyList())
             else app.smsRepository.observeThread(id)
+        }.onEach {
+            if (_ui.value.loading) {
+                _ui.value = _ui.value.copy(loading = false)
+            }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun load(threadId: Long, address: String) {
@@ -50,7 +65,6 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
         val defaultSim = sims.firstOrNull { it.isDefaultSms }?.subscriptionId
             ?: sims.firstOrNull()?.subscriptionId
         val name = ContactHelper.resolveDisplayName(getApplication(), address) ?: address
-        threadIdFlow.value = threadId
         _ui.value = _ui.value.copy(
             threadId = threadId,
             address = address,
@@ -59,7 +73,9 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
             error = null,
             sims = sims,
             selectedSimId = defaultSim,
+            loading = true,
         )
+        threadIdFlow.value = threadId
         app.smsRepository.markThreadRead(threadId)
         app.notificationHelper.dismiss(address)
         viewModelScope.launch {
@@ -152,19 +168,17 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
         }
     }
 
-    fun requestDeleteMessage(messageId: Long) {
-        _ui.value = _ui.value.copy(confirmDeleteMessageId = messageId)
-    }
+    fun requestDeleteMessage(messageId: Long) = deletion.requestDeleteMessage(messageId)
 
-    fun cancelDeleteMessage() {
-        _ui.value = _ui.value.copy(confirmDeleteMessageId = null)
-    }
+    fun cancelDeleteMessage() = deletion.cancel()
 
     fun confirmDeleteMessage() {
-        val messageId = _ui.value.confirmDeleteMessageId ?: return
-        _ui.value = _ui.value.copy(confirmDeleteMessageId = null)
-        viewModelScope.launch {
-            app.smsRepository.deleteMessageNow(messageId)
-        }
+        viewModelScope.launch { deletion.confirmMessage() }
     }
+
+    fun undoDelete() {
+        viewModelScope.launch { deletion.undo() }
+    }
+
+    fun dismissDeleteNotice(id: Long) = deletion.dismiss(id)
 }
