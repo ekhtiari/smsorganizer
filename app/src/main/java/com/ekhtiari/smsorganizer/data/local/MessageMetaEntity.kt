@@ -18,3 +18,24 @@ data class ThreadMetaEntity(
     val blocked: Boolean = false,
     val archived: Boolean = false,
 )
+
+@Entity(tableName = "scheduled_messages")
+data class ScheduledMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val address: String,
+    val body: String,
+    val sendAt: Long,
+    val subscriptionId: Int? = null,
+    val threadId: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "reminders")
+data class ReminderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val threadId: Long? = null,
+    val address: String = "",
+    val text: String,
+    val remindAt: Long,
+    val createdAt: Long = System.currentTimeMillis(),
+)

@@ -26,6 +26,7 @@ data class ConversationUiState(
     val sims: List<SimInfo> = emptyList(),
     val sending: Boolean = false,
     val error: String? = null,
+    val blocked: Boolean = false,
     val confirmDeleteMessageId: Long? = null,
 )
 
@@ -54,10 +55,19 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
             threadId = threadId,
             address = address,
             displayName = name,
+            draft = "",
+            error = null,
             sims = sims,
             selectedSimId = defaultSim,
         )
         app.smsRepository.markThreadRead(threadId)
+        app.notificationHelper.dismiss(address)
+        viewModelScope.launch {
+            val blocked = app.smsRepository.isThreadBlocked(threadId)
+            if (_ui.value.threadId == threadId) {
+                _ui.value = _ui.value.copy(blocked = blocked)
+            }
+        }
     }
 
     fun updateDraft(text: String) {
@@ -89,6 +99,56 @@ class ConversationViewModel(application: Application) : AndroidViewModel(applica
                     error = "Failed to send. Check SMS permission / default app.",
                 )
             }
+        }
+    }
+
+    fun scheduleDraft(sendAt: Long) {
+        val state = _ui.value
+        val body = state.draft.trim()
+        if (body.isEmpty() || state.address.isBlank()) return
+        viewModelScope.launch {
+            app.smsRepository.scheduleMessage(
+                address = state.address,
+                body = body,
+                sendAt = sendAt,
+                subscriptionId = state.selectedSimId,
+                threadId = state.threadId.takeIf { it > 0L },
+            )
+            _ui.value = _ui.value.copy(draft = "", error = null)
+        }
+    }
+
+    fun addReminder(message: SmsMessage, remindAt: Long) {
+        val state = _ui.value
+        viewModelScope.launch {
+            app.smsRepository.addReminder(
+                threadId = state.threadId.takeIf { it > 0L },
+                address = state.address.ifBlank { message.address },
+                text = message.body,
+                remindAt = remindAt,
+            )
+        }
+    }
+
+    fun markUnread() {
+        app.smsRepository.setThreadRead(_ui.value.threadId, false)
+    }
+
+    fun archive(onDone: () -> Unit) {
+        val threadId = _ui.value.threadId
+        viewModelScope.launch {
+            app.smsRepository.archiveThread(threadId)
+            onDone()
+        }
+    }
+
+    fun toggleBlocked() {
+        val state = _ui.value
+        val newBlocked = !state.blocked
+        viewModelScope.launch {
+            app.smsRepository.setThreadBlocked(state.threadId, newBlocked)
+            if (newBlocked) app.notificationHelper.dismiss(state.address)
+            _ui.value = _ui.value.copy(blocked = newBlocked)
         }
     }
 

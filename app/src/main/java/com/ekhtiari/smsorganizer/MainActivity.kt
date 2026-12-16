@@ -12,27 +12,33 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.ekhtiari.smsorganizer.data.prefs.ThemeMode
+import com.ekhtiari.smsorganizer.ui.archive.ArchivedScreen
 import com.ekhtiari.smsorganizer.ui.compose.ComposeScreen
 import com.ekhtiari.smsorganizer.ui.conversation.ConversationScreen
 import com.ekhtiari.smsorganizer.ui.conversation.ConversationViewModel
 import com.ekhtiari.smsorganizer.ui.inbox.InboxScreen
 import com.ekhtiari.smsorganizer.ui.inbox.InboxViewModel
+import com.ekhtiari.smsorganizer.ui.scheduled.ScheduledScreen
 import com.ekhtiari.smsorganizer.ui.settings.SettingsScreen
 import com.ekhtiari.smsorganizer.ui.theme.SmsOrganizerTheme
 import com.ekhtiari.smsorganizer.ui.theme.SoftMotion
 import com.ekhtiari.smsorganizer.util.SmsPermissions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -43,19 +49,33 @@ class MainActivity : ComponentActivity() {
         const val ACTION_COPY_OTP = "com.ekhtiari.smsorganizer.COPY_OTP"
     }
 
+    private data class OpenThreadTarget(
+        val threadId: Long,
+        val address: String,
+    )
+
+    private val pendingOpenThread = mutableStateOf<OpenThreadTarget?>(null)
+    private val pendingComposeAddress = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleOtpIntent(intent)
+        handleIntent(intent)
 
         setContent {
-            SmsOrganizerTheme {
+            val app = application as SmsOrganizerApp
+            val themeMode by app.preferences.themeMode.collectAsStateWithLifecycle()
+            val darkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+
+            SmsOrganizerTheme(darkTheme = darkTheme) {
                 val navController = rememberNavController()
                 val inboxViewModel: InboxViewModel = viewModel()
                 val conversationViewModel: ConversationViewModel = viewModel()
                 val context = LocalContext.current
-
-                var pendingAddress by remember { mutableStateOf(resolveSendToAddress(intent)) }
 
                 val permissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions(),
@@ -99,14 +119,38 @@ class MainActivity : ComponentActivity() {
                     if (!SmsPermissions.hasAll(context)) {
                         requestPermissions()
                     }
+                    if (app.preferences.autoDeleteOtp.value) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { app.smsRepository.deleteOldOtps() }
+                        }
+                    }
                 }
 
-                LaunchedEffect(pendingAddress) {
-                    val address = pendingAddress
+                val composeAddress by pendingComposeAddress
+                LaunchedEffect(composeAddress) {
+                    val address = composeAddress
                     if (!address.isNullOrBlank()) {
                         navController.navigate("compose?address=${Uri.encode(address)}")
-                        pendingAddress = null
+                        pendingComposeAddress.value = null
                     }
+                }
+
+                val openThread by pendingOpenThread
+                LaunchedEffect(openThread) {
+                    val target = openThread ?: return@LaunchedEffect
+                    val resolvedId = if (target.threadId > 0L) {
+                        target.threadId
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            app.smsRepository.resolveThreadId(target.address)
+                        }
+                    }
+                    if (resolvedId > 0L || target.address.isNotBlank()) {
+                        navController.navigate(
+                            "thread/$resolvedId?address=${Uri.encode(target.address)}",
+                        )
+                    }
+                    pendingOpenThread.value = null
                 }
 
                 NavHost(
@@ -126,11 +170,29 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onCompose = { navController.navigate("compose") },
+                            onOpenArchived = { navController.navigate("archived") },
+                            onOpenScheduled = { navController.navigate("scheduled") },
                             onSettings = { navController.navigate("settings") },
                             onRequestDefaultSms = ::requestDefaultSms,
                             onRequestPermissions = ::requestPermissions,
                             onOpenAppInfo = ::openAppInfo,
                             onOpenDefaultApps = ::openDefaultApps,
+                        )
+                    }
+                    composable("archived") {
+                        ArchivedScreen(
+                            viewModel = inboxViewModel,
+                            onOpenThread = { threadId, address ->
+                                navController.navigate(
+                                    "thread/$threadId?address=${Uri.encode(address)}",
+                                )
+                            },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+                    composable("scheduled") {
+                        ScheduledScreen(
+                            onBack = { navController.popBackStack() },
                         )
                     }
                     composable(
@@ -178,6 +240,7 @@ class MainActivity : ComponentActivity() {
                             onRequestPermissions = ::requestPermissions,
                             onOpenAppInfo = ::openAppInfo,
                             onOpenDefaultApps = ::openDefaultApps,
+                            onOpenScheduled = { navController.navigate("scheduled") },
                         )
                     }
                 }
@@ -188,23 +251,29 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleOtpIntent(intent)
+        handleIntent(intent)
     }
 
-    private fun handleOtpIntent(intent: Intent?) {
-        if (intent?.action == ACTION_COPY_OTP) {
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == ACTION_COPY_OTP) {
             val otp = intent.getStringExtra(EXTRA_OTP) ?: return
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("OTP", otp))
             Toast.makeText(this, R.string.otp_copied, Toast.LENGTH_SHORT).show()
+            return
         }
-    }
-
-    private fun resolveSendToAddress(intent: Intent?): String? {
-        if (intent == null) return null
         if (intent.action == Intent.ACTION_SENDTO || intent.action == Intent.ACTION_VIEW) {
-            return intent.data?.schemeSpecificPart?.substringBefore('?')
+            val address = intent.data?.schemeSpecificPart?.substringBefore('?')
+            if (!address.isNullOrBlank()) {
+                pendingComposeAddress.value = Uri.decode(address)
+            }
+            return
         }
-        return intent.getStringExtra(EXTRA_ADDRESS)
+        val address = intent.getStringExtra(EXTRA_ADDRESS)
+        val threadId = intent.getLongExtra(EXTRA_THREAD_ID, 0L)
+        if (!address.isNullOrBlank() || threadId > 0L) {
+            pendingOpenThread.value = OpenThreadTarget(threadId, address.orEmpty())
+        }
     }
 }

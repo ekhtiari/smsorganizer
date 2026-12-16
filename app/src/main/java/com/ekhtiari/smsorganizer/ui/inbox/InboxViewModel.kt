@@ -13,12 +13,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+enum class InboxTab(
+    val label: String,
+    val category: MessageCategory?,
+    val isSpam: Boolean = false,
+) {
+    ALL("All", null),
+    PERSONAL("Personal", MessageCategory.PERSONAL),
+    TRANSACTIONS("Transactions", MessageCategory.TRANSACTIONS),
+    OFFERS("Offers", MessageCategory.OFFERS),
+    OTP("OTP", MessageCategory.OTP),
+    SPAM("Spam", null, isSpam = true),
+}
+
 data class InboxUiState(
-    val category: MessageCategory? = null,
+    val tab: InboxTab = InboxTab.ALL,
     val searchQuery: String = "",
     val isDefaultSms: Boolean = false,
     val hasPermissions: Boolean = false,
@@ -37,16 +51,23 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
     private val _ui = MutableStateFlow(InboxUiState())
     val ui: StateFlow<InboxUiState> = _ui.asStateFlow()
 
-    private val categoryFilter = MutableStateFlow<MessageCategory?>(null)
+    private val selectedTab = MutableStateFlow(InboxTab.ALL)
     private val searchQuery = MutableStateFlow("")
 
     val conversations: StateFlow<List<Conversation>> =
-        searchQuery.flatMapLatest { query ->
-            if (query.isNotBlank()) app.smsRepository.search(query)
-            else categoryFilter.flatMapLatest { cat ->
-                app.smsRepository.observeConversations(cat)
+        combine(selectedTab, searchQuery) { tab, query -> tab to query }
+            .flatMapLatest { (tab, query) ->
+                when {
+                    query.isNotBlank() -> app.smsRepository.search(query)
+                    tab.isSpam -> app.smsRepository.observeSpamConversations()
+                    else -> app.smsRepository.observeConversations(tab.category)
+                }
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val archivedConversations: StateFlow<List<Conversation>> =
+        app.smsRepository.observeArchivedConversations()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
         refreshStatus()
@@ -64,7 +85,7 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
             permissionBannerDismissed = if (hasPermissions) false else _ui.value.permissionBannerDismissed,
             defaultSmsBannerDismissed = if (isDefault) false else _ui.value.defaultSmsBannerDismissed,
             sims = app.simManager.getActiveSims(),
-            category = categoryFilter.value,
+            tab = selectedTab.value,
             searchQuery = searchQuery.value,
         )
     }
@@ -83,9 +104,9 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         _ui.value = _ui.value.copy(defaultSmsBannerDismissed = true)
     }
 
-    fun setCategory(category: MessageCategory?) {
-        categoryFilter.value = category
-        _ui.value = _ui.value.copy(category = category)
+    fun setTab(tab: InboxTab) {
+        selectedTab.value = tab
+        _ui.value = _ui.value.copy(tab = tab)
     }
 
     fun setSearch(query: String) {
@@ -113,6 +134,28 @@ class InboxViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             app.smsRepository.archiveThread(threadId)
         }
+    }
+
+    fun unarchiveConversation(threadId: Long) {
+        viewModelScope.launch {
+            app.smsRepository.unarchiveThread(threadId)
+        }
+    }
+
+    fun blockConversation(threadId: Long) {
+        viewModelScope.launch {
+            app.smsRepository.setThreadBlocked(threadId, true)
+        }
+    }
+
+    fun unblockConversation(threadId: Long) {
+        viewModelScope.launch {
+            app.smsRepository.setThreadBlocked(threadId, false)
+        }
+    }
+
+    fun markAllRead() {
+        app.smsRepository.markAllRead()
     }
 
     fun reclassify() {

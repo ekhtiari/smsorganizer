@@ -51,4 +51,31 @@ class MessageClassifierTest {
         assertNull(MessageClassifier.extractOtp("Just a hello message"))
         assertNotNull(MessageClassifier.extractOtp("Your login code is 998877"))
     }
+
+    @Test
+    fun classifiesGoogleStyleOtp() {
+        val result = MessageClassifier.classify("G-482913 is your Google verification code.")
+        assertEquals(MessageCategory.OTP, result.category)
+        assertEquals("482913", result.otpCode)
+    }
+
+    @Test
+    fun normalizesPersianAndArabicDigits() {
+        val persian = MessageClassifier.classify("کد تایید شما ۴۸۲۹۱۳ است")
+        assertEquals(MessageCategory.OTP, persian.category)
+        assertEquals("482913", persian.otpCode)
+
+        val arabic = MessageClassifier.classify("رمز التحقق ١٢٣٤٥٦")
+        assertEquals(MessageCategory.OTP, arabic.category)
+        assertEquals("123456", arabic.otpCode)
+    }
+
+    @Test
+    fun classifiesPersianTransaction() {
+        val result = MessageClassifier.classify(
+            "مبلغ ۵۰۰۰۰۰ ریال از حساب شما برداشت شد. موجودی: ۱۲۰۰۰۰۰ ریال",
+            address = "BANK",
+        )
+        assertEquals(MessageCategory.TRANSACTIONS, result.category)
+    }
 }

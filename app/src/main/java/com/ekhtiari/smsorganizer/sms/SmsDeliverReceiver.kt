@@ -59,14 +59,16 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                         otpCode = classification.otpCode,
                     )
                     val threadId = app.smsRepository.resolveThreadId(address, messageId)
-                    app.notificationHelper.notifyIncoming(
-                        address = address,
-                        body = body,
-                        category = classification.category,
-                        otpCode = classification.otpCode,
-                        threadId = threadId,
-                        messageId = messageId,
-                    )
+                    if (!app.smsRepository.isSenderBlocked(threadId, address)) {
+                        app.notificationHelper.notifyIncoming(
+                            address = address,
+                            body = body,
+                            category = classification.category,
+                            otpCode = classification.otpCode,
+                            threadId = threadId,
+                            messageId = messageId,
+                        )
+                    }
                 } finally {
                     pendingResult.finish()
                 }

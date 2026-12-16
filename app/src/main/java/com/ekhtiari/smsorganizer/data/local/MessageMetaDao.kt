@@ -50,3 +50,42 @@ interface ThreadMetaDao {
     @Query("DELETE FROM thread_meta WHERE threadId = :threadId")
     suspend fun delete(threadId: Long)
 }
+
+@Dao
+interface ScheduledMessageDao {
+    @Insert
+    suspend fun insert(message: ScheduledMessageEntity): Long
+
+    @Query("SELECT * FROM scheduled_messages ORDER BY sendAt ASC")
+    fun observeAll(): Flow<List<ScheduledMessageEntity>>
+
+    @Query("SELECT * FROM scheduled_messages ORDER BY sendAt ASC")
+    suspend fun getAll(): List<ScheduledMessageEntity>
+
+    @Query("SELECT * FROM scheduled_messages WHERE id = :id")
+    suspend fun get(id: Long): ScheduledMessageEntity?
+
+    @Query("SELECT * FROM scheduled_messages WHERE sendAt <= :now ORDER BY sendAt ASC")
+    suspend fun getDue(now: Long): List<ScheduledMessageEntity>
+
+    @Query("DELETE FROM scheduled_messages WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
+interface ReminderDao {
+    @Insert
+    suspend fun insert(reminder: ReminderEntity): Long
+
+    @Query("SELECT * FROM reminders ORDER BY remindAt ASC")
+    fun observeAll(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders ORDER BY remindAt ASC")
+    suspend fun getAll(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :id")
+    suspend fun get(id: Long): ReminderEntity?
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun delete(id: Long)
+}

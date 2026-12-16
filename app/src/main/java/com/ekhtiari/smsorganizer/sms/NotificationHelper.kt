@@ -8,6 +8,8 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import com.ekhtiari.smsorganizer.MainActivity
 import com.ekhtiari.smsorganizer.R
 import com.ekhtiari.smsorganizer.domain.MessageCategory
@@ -18,6 +20,7 @@ class NotificationHelper(private val context: Context) {
     companion object {
         const val CHANNEL_MESSAGES = "messages"
         const val CHANNEL_OTP = "otp"
+        const val KEY_QUICK_REPLY = "quick_reply"
     }
 
     fun ensureChannels() {
@@ -74,11 +77,17 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val me = Person.Builder().setName(context.getString(R.string.app_name)).build()
+        val sender = Person.Builder().setName(title).build()
+        val style = NotificationCompat.MessagingStyle(me)
+            .setConversationTitle(title)
+            .addMessage(content, System.currentTimeMillis(), sender)
+
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+            .setStyle(style)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setColor(context.getColor(R.color.notification_color))
@@ -87,14 +96,46 @@ class NotificationHelper(private val context: Context) {
                 else NotificationCompat.PRIORITY_DEFAULT,
             )
 
+        // Direct reply inline (Android 7+; promoted on Android 10+)
+        val replyInput = RemoteInput.Builder(KEY_QUICK_REPLY)
+            .setLabel(context.getString(R.string.reply))
+            .build()
+        val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = NotificationActionReceiver.ACTION_REPLY
+            putExtra(NotificationActionReceiver.EXTRA_ADDRESS, address)
+            putExtra(NotificationActionReceiver.EXTRA_THREAD_ID, threadId)
+            putExtra(NotificationActionReceiver.EXTRA_MESSAGE_ID, messageId)
+            putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+        }
+        var replyFlags = PendingIntent.FLAG_UPDATE_CURRENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            replyFlags = replyFlags or PendingIntent.FLAG_MUTABLE
+        }
+        val replyPending = PendingIntent.getBroadcast(
+            context,
+            notifId + 3,
+            replyIntent,
+            replyFlags,
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            0,
+            context.getString(R.string.reply),
+            replyPending,
+        )
+            .addRemoteInput(replyInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+        builder.addAction(replyAction)
+
         if (otpCode != null) {
-            val copyIntent = Intent(context, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_COPY_OTP
-                putExtra(MainActivity.EXTRA_OTP, otpCode)
+            val copyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_COPY_OTP
+                putExtra(NotificationActionReceiver.EXTRA_OTP, otpCode)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
             }
-            val copyPending = PendingIntent.getActivity(
+            val copyPending = PendingIntent.getBroadcast(
                 context,
-                otpCode.hashCode(),
+                notifId + 4,
                 copyIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -130,6 +171,67 @@ class NotificationHelper(private val context: Context) {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted
+        }
+    }
+
+    fun notifyReminder(
+        reminderId: Long,
+        threadId: Long?,
+        address: String,
+        text: String,
+    ) {
+        ensureChannels()
+        val senderTitle = if (address.isNotBlank()) {
+            ContactHelper.resolveDisplayName(context, address) ?: address
+        } else {
+            context.getString(R.string.app_name)
+        }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (threadId != null && threadId > 0L) {
+                putExtra(MainActivity.EXTRA_THREAD_ID, threadId)
+            }
+            if (address.isNotBlank()) {
+                putExtra(MainActivity.EXTRA_ADDRESS, address)
+            }
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            ("reminder-open-$reminderId").hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.reminder_title) + " · " + senderTitle)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setColor(context.getColor(R.color.notification_color))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+        val notifId = ("reminder-notify-$reminderId").hashCode() and 0x7FFFFFFF
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun notifyScheduledFailed(address: String, body: String) {
+        ensureChannels()
+        val title = ContactHelper.resolveDisplayName(context, address) ?: address
+        val notifId = ("scheduled-failed-$address").hashCode() and 0x7FFFFFFF
+        val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(context.getString(R.string.scheduled_failed_title))
+            .setContentText("$title: $body")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$title: $body"))
+            .setAutoCancel(true)
+            .setColor(context.getColor(R.color.notification_color))
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        } catch (_: SecurityException) {
         }
     }
 

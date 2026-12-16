@@ -19,8 +19,9 @@ object MessageClassifier {
             """(?i)(\d{4,8})\s+is\s+your\s+(?:otp|code|verification|login)""",
         ),
         Pattern.compile(
-            """(?i)(?:کد|رمز)(?:\s+تایید|\s+یکبارمصرف)?[^\d۰-۹]{0,20}([\d۰-۹]{4,8})""",
+            """(?i)(?:کد|رمز)(?:\s+تایید|\s+یکبارمصرف)?[^\d۰-۹٠-٩]{0,20}([\d۰-۹٠-٩]{4,8})""",
         ),
+        Pattern.compile("""(?i)\bG[-\s]?(\d{6})\b"""),
     )
 
     private val transactionKeywords = listOf(
@@ -28,6 +29,7 @@ object MessageClassifier {
         "transaction", "txn", "purchase", "payment of", "paid", "refund",
         "inr", "rs.", "rs ", "usd", "eur", "irr", "rial", "toman",
         "bank", "card ending", "avl bal", "available bal", "upi",
+        "invoice", "emi", "bill payment",
         "واریز", "برداشت", "موجودی", "تراکنش", "حساب", "کارت",
     )
 
@@ -90,9 +92,10 @@ object MessageClassifier {
 
     private fun normalizeDigits(raw: String): String {
         val persian = "۰۱۲۳۴۵۶۷۸۹"
+        val arabic = "٠١٢٣٤٥٦٧٨٩"
         return buildString {
             for (ch in raw) {
-                val idx = persian.indexOf(ch)
+                val idx = persian.indexOf(ch).takeIf { it >= 0 } ?: arabic.indexOf(ch)
                 append(if (idx >= 0) ('0' + idx) else ch)
             }
         }

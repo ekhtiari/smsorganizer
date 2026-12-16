@@ -10,7 +10,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,7 +36,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -51,6 +57,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -62,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ekhtiari.smsorganizer.R
 import com.ekhtiari.smsorganizer.domain.MessageCategory
 import com.ekhtiari.smsorganizer.domain.SmsMessage
+import com.ekhtiari.smsorganizer.ui.components.ScheduleDialog
 import com.ekhtiari.smsorganizer.ui.components.formatMessageTime
 import com.ekhtiari.smsorganizer.ui.theme.SoftMotion
 
@@ -77,6 +87,10 @@ fun ConversationScreen(
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var actionMessage by remember { mutableStateOf<SmsMessage?>(null) }
+    var reminderMessage by remember { mutableStateOf<SmsMessage?>(null) }
     val sendEnabled = ui.draft.isNotBlank() && !ui.sending
     val sendScale by animateFloatAsState(
         targetValue = if (sendEnabled) 1f else 0.92f,
@@ -112,6 +126,67 @@ fun ConversationScreen(
         )
     }
 
+    if (showScheduleDialog) {
+        ScheduleDialog(
+            title = stringResource(R.string.schedule_message),
+            onDismiss = { showScheduleDialog = false },
+            onConfirm = { sendAt ->
+                showScheduleDialog = false
+                viewModel.scheduleDraft(sendAt)
+                Toast.makeText(context, R.string.message_scheduled, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    actionMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { actionMessage = null },
+            title = { Text(stringResource(R.string.message_options)) },
+            text = {
+                Column {
+                    TextButton(
+                        onClick = {
+                            val clipboard =
+                                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Message", message.body))
+                            Toast.makeText(context, R.string.message_copied, Toast.LENGTH_SHORT).show()
+                            actionMessage = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.copy_text))
+                    }
+                    TextButton(
+                        onClick = {
+                            reminderMessage = message
+                            actionMessage = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.set_reminder))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionMessage = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    reminderMessage?.let { message ->
+        ScheduleDialog(
+            title = stringResource(R.string.remind_me),
+            onDismiss = { reminderMessage = null },
+            onConfirm = { remindAt ->
+                reminderMessage = null
+                viewModel.addReminder(message, remindAt)
+                Toast.makeText(context, R.string.reminder_set, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -125,11 +200,57 @@ fun ConversationScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (ui.blocked) {
+                            Text(
+                                text = stringResource(R.string.blocked),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.more))
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.mark_as_unread)) },
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.markUnread()
+                                onBack()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.archive)) },
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.archive(onBack)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (ui.blocked) R.string.unblock_sender
+                                        else R.string.block_sender,
+                                    ),
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                viewModel.toggleBlocked()
+                            },
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -157,14 +278,19 @@ fun ConversationScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(messages, key = { it.id }) { message ->
+                    val simLabel = ui.sims
+                        .firstOrNull { it.subscriptionId == message.subscriptionId }
+                        ?.let { "SIM ${it.slotIndex + 1}" }
                     MessageBubble(
                         message = message,
+                        simLabel = simLabel,
                         onCopyOtp = { code ->
                             val clipboard =
                                 context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             clipboard.setPrimaryClip(ClipData.newPlainText("OTP", code))
                             Toast.makeText(context, R.string.otp_copied, Toast.LENGTH_SHORT).show()
                         },
+                        onLongPress = { actionMessage = message },
                         onDelete = { viewModel.requestDeleteMessage(message.id) },
                         modifier = Modifier.animateItem(
                             fadeInSpec = SoftMotion.tweenSoft(SoftMotion.FastMs),
@@ -234,6 +360,20 @@ fun ConversationScreen(
                         shape = RoundedCornerShape(20.dp),
                     )
                     IconButton(
+                        onClick = { showScheduleDialog = true },
+                        enabled = ui.draft.isNotBlank(),
+                    ) {
+                        Icon(
+                            Icons.Default.Schedule,
+                            contentDescription = stringResource(R.string.schedule_message),
+                            tint = if (ui.draft.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                        )
+                    }
+                    IconButton(
                         onClick = viewModel::send,
                         enabled = sendEnabled,
                         modifier = Modifier.scale(sendScale),
@@ -254,10 +394,13 @@ fun ConversationScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
     message: SmsMessage,
+    simLabel: String?,
     onCopyOtp: (String) -> Unit,
+    onLongPress: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -294,6 +437,10 @@ private fun MessageBubble(
                         bottomEnd = if (outgoing) 4.dp else 18.dp,
                     ),
                 )
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongPress,
+                )
                 .padding(12.dp)
                 .animateContentSize(animationSpec = SoftMotion.tweenSoft(SoftMotion.FastMs)),
         ) {
@@ -308,9 +455,9 @@ private fun MessageBubble(
                     style = MaterialTheme.typography.labelSmall,
                     color = if (outgoing) onBubble.copy(alpha = 0.8f) else onBubble,
                 )
-                if (message.subscriptionId >= 0) {
+                if (!simLabel.isNullOrBlank()) {
                     Text(
-                        text = " · SIM",
+                        text = " · $simLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (outgoing) onBubble.copy(alpha = 0.8f) else onBubble,
                     )

@@ -7,6 +7,9 @@ import android.provider.Telephony
 import com.ekhtiari.smsorganizer.SmsOrganizerApp
 import com.ekhtiari.smsorganizer.domain.MessageClassifier
 import com.ekhtiari.smsorganizer.util.SmsPermissions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Observes SMS_RECEIVED when this app is NOT the default SMS app,
@@ -23,13 +26,22 @@ class SmsReceivedObserver : BroadcastReceiver() {
         val classification = MessageClassifier.classify(body, address)
 
         val app = context.applicationContext as? SmsOrganizerApp ?: return
-        val threadId = app.smsRepository.resolveThreadId(address)
-        app.notificationHelper.notifyIncoming(
-            address = address,
-            body = body,
-            category = classification.category,
-            otpCode = classification.otpCode,
-            threadId = threadId,
-        )
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val threadId = app.smsRepository.resolveThreadId(address)
+                if (!app.smsRepository.isSenderBlocked(threadId, address)) {
+                    app.notificationHelper.notifyIncoming(
+                        address = address,
+                        body = body,
+                        category = classification.category,
+                        otpCode = classification.otpCode,
+                        threadId = threadId,
+                    )
+                }
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }
